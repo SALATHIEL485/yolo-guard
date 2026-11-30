@@ -436,46 +436,62 @@ async function onDisc(){
 function bleDisconnect(){const d=dev;dev=null;chr=null;if(d?.gatt?.connected)d.gatt.disconnect();btState('BLE off')}
 async function tx(s){
   if(!chr)return false;
-  try{const b=new TextEncoder().encode(s+cfg.term.replace('\\n','\n').replace('\\r','\r'));
-    await (chr.writeValueWithoutResponse?chr.writeValueWithoutResponse(b):chr.writeValue(b));
-    log(`TX '${s}'`,'t');return true}
-  catch(e){log('TX failed: '+e.message,'e');return false}
+  try{
+    const full=s+cfg.term.replace('\\n','\n').replace('\\r','\r');
+    const bytes=new TextEncoder().encode(full);
+    for(let i=0;i<bytes.length;i+=20){
+      const chunk=bytes.slice(i,i+20);
+      await (chr.writeValueWithoutResponse?chr.writeValueWithoutResponse(chunk):chr.writeValue(chunk));
+    }
+    log(`TX '${s}'`,'t');return true;
+  }catch(e){log('TX failed: '+e.message,'e');return false}
 }
 $('conn').onclick=bleConnect;$('dot').onclick=bleConnect;$('disc').onclick=bleDisconnect;
 
-/* ---------- detection -> command rules, failsafe, rate limit ---------- */
+/* ---------- ultra-compact formatter for ALL detections ---------- */
+function formatDataAll(dets){
+  if(!dets.length)return '0';
+  const R=rules(),u=cfg.mode==='FULL';
+  const f=v=>u?Math.min(999,Math.max(0,Math.round(v*1000))):Math.round(v);
+  return dets.map(d=>{
+    const p=cfg.mode==='VIEW'?d.vw:cfg.mode==='FRAME'?d.fr:d.fu;
+    const id=R[d.label]??d.c;
+    const conf=Math.min(99,Math.round(d.s*100)).toString().padStart(2,'0');
+    return `${id}${conf},${f(p.cx)},${f(p.cy)},${f(p.w)},${f(p.h)}`;
+  }).join('|');
+}
+
+/* ---------- detection -> command rules, failsafe, rate limit (ALL detections) ---------- */
 let lastCmd=null,lastSent=0,lastSeen=0,lostSent=true,sending=false;
 function rules(){const m={};cfg.rules.split(/\r?\n/).forEach(l=>{const i=l.indexOf('=');if(i>0)m[l.slice(0,i).trim()]=l.slice(i+1).trim()});return m}
 setInterval(async()=>{
   if(!cfg.live||!cfg.auto||!chr||sending)return;
   const now=performance.now(),R=rules(),fresh=now-last.t<500?last.dets:[];
-  const hit=fresh.find(d=>R[d.label]);
+  const hits=fresh.filter(d=>R[d.label]);
   sending=true;
   try{
-    if(hit){
-      const cmd=R[hit.label];lastSeen=now;lostSent=false;
+    if(hits.length){
+      const cmd=cfg.sendMode==='data'?formatDataAll(hits):hits.map(d=>R[d.label]).join('');
+      lastSeen=now;lostSent=false;
       if(cmd!==lastCmd||(cfg.hb>0&&now-lastSent>=cfg.hb)){if(await tx(cmd)){lastCmd=cmd;lastSent=now}}
     }else if(!lostSent&&now-lastSeen>cfg.lostMs){
-      if(await tx(cfg.lost)){lostSent=true;lastCmd=cfg.lost;lastSent=now}
+      const lostPayload=cfg.sendMode==='data'?'0':cfg.lost;
+      if(await tx(lostPayload)){lostSent=true;lastCmd=lostPayload;lastSent=now}
     }
   }finally{sending=false}
 },100);
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&chr)tx(cfg.lost)});
 
-/* ---------- shutter ---------- */
+/* ---------- shutter (ALL detections, ultra-compact) ---------- */
 async function shutterSend(dets){
   if(!cfg.shutterSend)return;
   if(!chr){log('BLE not connected, nothing sent','w');return}
   if(cfg.sendMode==='data'){
-    const d=dets[0];
-    if(!d){await tx('none');return}
-    const p=cfg.mode==='VIEW'?d.vw:cfg.mode==='FRAME'?d.fr:d.fu,u=cfg.mode==='FULL';
-    const f=v=>u?v.toFixed(3):Math.round(v);
-    await tx([d.label,d.s.toFixed(2),f(p.cx),f(p.cy),f(p.w),f(p.h)].join(','));
+    await tx(formatDataAll(dets));
     return;
   }
-  const R=rules(),hit=dets.find(d=>R[d.label]);
-  await tx(hit?R[hit.label]:cfg.lost);
+  const R=rules(),hits=dets.filter(d=>R[d.label]);
+  await tx(hits.length?hits.map(d=>R[d.label]).join(''):cfg.lost);
 }
 const shot=$('shot');let capturing=false;
 shot.onclick=async()=>{
