@@ -83,7 +83,7 @@ small{color:#999}
   <label class="w1">Auto-send (live mode)<input type="checkbox" data-k="auto"></label>
   <label>Send on shutter<input type="checkbox" data-k="shutterSend"><span></span></label>
   <label>Shutter payload<select data-k="sendMode"><option value="cmd">command char</option><option value="data">detection data</option></select><span></span></label>
-  <small>Rules, one per line: label=command character</small>
+  <small>Rules (for command char mode), one per line: label=command</small>
   <textarea data-k="rules" spellcheck="false"></textarea>
   <label>Lost command<input data-k="lost" maxlength="1"><span></span></label>
   <label>Lost timeout (ms)<input type="number" data-k="lostMs" min="100"><span></span></label>
@@ -100,7 +100,7 @@ small{color:#999}
 const $=id=>document.getElementById(id);
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const cfg=Object.assign({ep:'wasm',live:false,conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
-  auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:'',shutterSend:true,sendMode:'cmd'},JSON.parse(localStorage.yoloCfg||'{}'));
+  auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:'\\n',shutterSend:true,sendMode:'data'},JSON.parse(localStorage.yoloCfg||'{}'));
 const save=()=>localStorage.yoloCfg=JSON.stringify(cfg);
 
 /* ---------- console ---------- */
@@ -408,7 +408,7 @@ async function loop(){
   else setTimeout(loop,150);
 }
 
-/* ---------- Bluetooth LE (Nordic UART with Paced Chunking) ---------- */
+/* ---------- Bluetooth LE (Nordic UART with MTU Write & Paced Fallback) ---------- */
 let dev=null,chr=null,retry=0;
 function btState(t,cls){$('bt').textContent=t;$('dot').className=cls||''}
 async function connectGatt(){
@@ -434,37 +434,43 @@ async function onDisc(){
   btState('BLE off');
 }
 function bleDisconnect(){const d=dev;dev=null;chr=null;if(d?.gatt?.connected)d.gatt.disconnect();btState('BLE off')}
-async function tx(s){
+async function writeBle(bytes){
+  if(chr.writeValueWithResponse)return chr.writeValueWithResponse(bytes);
+  if(chr.writeValueWithoutResponse)return chr.writeValueWithoutResponse(bytes);
+  return chr.writeValue(bytes);
+}
+async function tx(s,forceNewline=false){
   if(!chr)return false;
   try{
-    const full=s+cfg.term.replace('\\n','\n').replace('\\r','\r');
-    const bytes=new TextEncoder().encode(full);
+    let term=cfg.term.replace('\\n','\n').replace('\\r','\r');
+    if(forceNewline&&!term)term='\n';
+    const bytes=new TextEncoder().encode(s+term);
+    if(bytes.length<=240){
+      try{
+        await writeBle(bytes);
+        log(`TX '${s}'`,'t');return true;
+      }catch{}
+    }
     for(let i=0;i<bytes.length;i+=20){
       const chunk=bytes.slice(i,i+20);
-      if(chr.writeValueWithResponse){
-        await chr.writeValueWithResponse(chunk);
-      }else if(chr.writeValueWithoutResponse){
-        await chr.writeValueWithoutResponse(chunk);
-        if(i+20<bytes.length)await new Promise(r=>setTimeout(r,25));
-      }else{
-        await chr.writeValue(chunk);
-      }
+      await writeBle(chunk);
+      if(!chr.writeValueWithResponse&&i+20<bytes.length)await new Promise(r=>setTimeout(r,25));
     }
     log(`TX '${s}'`,'t');return true;
   }catch(e){log('TX failed: '+e.message,'e');return false}
 }
 $('conn').onclick=bleConnect;$('dot').onclick=bleConnect;$('disc').onclick=bleDisconnect;
 
-/* ---------- ultra-compact formatter for ALL detections ---------- */
+/* ---------- ultra-compact formatter for ALL detections (uses full label names) ---------- */
 function formatDataAll(dets){
   if(!dets.length)return '0';
-  const R=rules(),u=cfg.mode==='FULL';
+  const u=cfg.mode==='FULL';
   const f=v=>u?Math.min(999,Math.max(0,Math.round(v*1000))):Math.round(v);
   return dets.map(d=>{
     const p=cfg.mode==='VIEW'?d.vw:cfg.mode==='FRAME'?d.fr:d.fu;
-    const id=R[d.label]??d.c;
+    const name=String(d.label??d.c).replace(/[,|]/g,'');
     const conf=Math.min(99,Math.round(d.s*100)).toString().padStart(2,'0');
-    return `${id}${conf},${f(p.cx)},${f(p.cy)},${f(p.w)},${f(p.h)}`;
+    return `${name}${conf},${f(p.cx)},${f(p.cy)},${f(p.w)},${f(p.h)}`;
   }).join('|');
 }
 
@@ -474,16 +480,17 @@ function rules(){const m={};cfg.rules.split(/\r?\n/).forEach(l=>{const i=l.index
 setInterval(async()=>{
   if(!cfg.live||!cfg.auto||!chr||sending)return;
   const now=performance.now(),R=rules(),fresh=now-last.t<500?last.dets:[];
-  const hits=fresh.filter(d=>R[d.label]);
+  const isData=cfg.sendMode==='data';
+  const hits=isData?fresh:fresh.filter(d=>R[d.label]);
   sending=true;
   try{
     if(hits.length){
-      const cmd=cfg.sendMode==='data'?formatDataAll(hits):hits.map(d=>R[d.label]).join('');
+      const cmd=isData?formatDataAll(hits):hits.map(d=>R[d.label]).join('');
       lastSeen=now;lostSent=false;
-      if(cmd!==lastCmd||(cfg.hb>0&&now-lastSent>=cfg.hb)){if(await tx(cmd)){lastCmd=cmd;lastSent=now}}
+      if(cmd!==lastCmd||(cfg.hb>0&&now-lastSent>=cfg.hb)){if(await tx(cmd,isData)){lastCmd=cmd;lastSent=now}}
     }else if(!lostSent&&now-lastSeen>cfg.lostMs){
-      const lostPayload=cfg.sendMode==='data'?'0':cfg.lost;
-      if(await tx(lostPayload)){lostSent=true;lastCmd=lostPayload;lastSent=now}
+      const lostPayload=isData?'0':cfg.lost;
+      if(await tx(lostPayload,isData)){lostSent=true;lastCmd=lostPayload;lastSent=now}
     }
   }finally{sending=false}
 },100);
@@ -494,7 +501,7 @@ async function shutterSend(dets){
   if(!cfg.shutterSend)return;
   if(!chr){log('BLE not connected, nothing sent','w');return}
   if(cfg.sendMode==='data'){
-    await tx(formatDataAll(dets));
+    await tx(formatDataAll(dets),true);
     return;
   }
   const R=rules(),hits=dets.filter(d=>R[d.label]);
