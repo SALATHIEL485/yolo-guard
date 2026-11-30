@@ -408,7 +408,7 @@ async function loop(){
   else setTimeout(loop,150);
 }
 
-/* ---------- Bluetooth LE (Nordic UART) ---------- */
+/* ---------- Bluetooth LE (Nordic UART with Paced Chunking) ---------- */
 let dev=null,chr=null,retry=0;
 function btState(t,cls){$('bt').textContent=t;$('dot').className=cls||''}
 async function connectGatt(){
@@ -441,7 +441,14 @@ async function tx(s){
     const bytes=new TextEncoder().encode(full);
     for(let i=0;i<bytes.length;i+=20){
       const chunk=bytes.slice(i,i+20);
-      await (chr.writeValueWithoutResponse?chr.writeValueWithoutResponse(chunk):chr.writeValue(chunk));
+      if(chr.writeValueWithResponse){
+        await chr.writeValueWithResponse(chunk);
+      }else if(chr.writeValueWithoutResponse){
+        await chr.writeValueWithoutResponse(chunk);
+        if(i+20<bytes.length)await new Promise(r=>setTimeout(r,25));
+      }else{
+        await chr.writeValue(chunk);
+      }
     }
     log(`TX '${s}'`,'t');return true;
   }catch(e){log('TX failed: '+e.message,'e');return false}
