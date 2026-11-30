@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0c0c">
 <title>YOLO Guard: ONNX + ESP32 BLE</title>
 <style>
 :root{--bg:#0c0c0c;--fg:#ccc;--g:#16c60c;--y:#f9f1a5;--r:#e74856;--b:#3a96dd;--line:#2a2a2a}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
 body{display:flex;flex-direction:column;height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-#top{display:flex;align-items:center;gap:12px;padding:6px 10px;border-bottom:1px solid var(--line);font:12px ui-monospace,Consolas,monospace}
+#top{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);font:12px ui-monospace,Consolas,monospace}
 #top .sp{flex:1}
 #dot{width:12px;height:12px;border-radius:50%;background:#555;cursor:pointer}
 #dot.on{background:var(--g)}#dot.busy{background:var(--y)}
+#offBadge{font-size:10px;padding:2px 5px;border-radius:3px;background:#222;color:#888}
+#offBadge.ready{background:#123810;color:var(--g)}
 button,select,input,textarea{font:inherit;color:var(--fg);background:#1b1b1b;border:1px solid #444;border-radius:4px;padding:5px 9px}
 button{cursor:pointer}button:active{background:#333}
 main{flex:1;min-height:0;position:relative}
@@ -39,7 +42,7 @@ small{color:#999}
 </head>
 <body>
 <div id="top">
-  <span id="zl">1.0x</span><span id="perf">no model</span><span class="sp"></span>
+  <span id="zl">1.0x</span><span id="perf">no model</span><span id="offBadge" title="Offline cache status">caching...</span><span class="sp"></span>
   <span id="bt">BLE off</span><span id="dot" title="Tap to connect to the ESP32"></span>
   <button id="gear">Settings</button>
 </div>
@@ -64,11 +67,11 @@ small{color:#999}
   <label>Console lines/s<input type="number" data-k="logRate" min="1" max="30"><span></span></label>
   <label>Log only on change<input type="checkbox" data-k="onChange"><span></span></label>
 
-  <h3>Model and labels</h3>
+  <h3>Model & Offline Storage</h3>
   <label>Backend (reload page)<select data-k="ep"><option value="wasm">CPU (WASM)</option><option value="webgpu">GPU (WebGPU)</option></select><span></span></label>
   <div id="minfo"><small>No model loaded.</small></div>
   <div class="row">
-    <button id="impM">Import ONNX</button><button id="impL">Import labels</button>
+    <button id="impM">Import ONNX</button><button id="impL">Import labels</button><button id="clearDB">Clear saved model</button>
   </div>
   <input id="fM" type="file" accept=".onnx" hidden><input id="fL" type="file" accept=".txt" hidden>
 
@@ -96,6 +99,46 @@ const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a
 const cfg=Object.assign({ep:'wasm',live:false,conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
   auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:'',shutterSend:true,sendMode:'cmd'},JSON.parse(localStorage.yoloCfg||'{}'));
 const save=()=>localStorage.yoloCfg=JSON.stringify(cfg);
+
+/* ---------- PWA Manifest & Offline Service Worker ---------- */
+(function initPWA(){
+  const manifest={
+    name:"YOLO Guard: ONNX + ESP32 BLE",
+    short_name:"YOLO Guard",
+    start_url:"./",
+    display:"standalone",
+    background_color:"#0c0c0c",
+    theme_color:"#0c0c0c",
+    icons:[{
+      src:"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%2316c60c'/><text x='50' y='66' font-size='52' font-family='monospace' font-weight='bold' text-anchor='middle' fill='%230c0c0c'>YG</text></svg>",
+      sizes:"192x192",type:"image/svg+xml"
+    }]
+  };
+  const link=document.createElement('link');
+  link.rel='manifest';
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(manifest)],{type:'application/json'}));
+  document.head.appendChild(link);
+
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('./sw.js').then(reg=>{
+      const setReady=()=>{$('offBadge').textContent='offline ready';$('offBadge').classList.add('ready')};
+      if(navigator.serviceWorker.controller)setReady();
+      navigator.serviceWorker.addEventListener('controllerchange',setReady);
+    }).catch(()=>{$('offBadge').textContent='online only'});
+  }else{$('offBadge').textContent='no SW'}
+})();
+
+/* ---------- IndexedDB for Offline Model Persistence ---------- */
+const DB={
+  open:()=>new Promise((res,rej)=>{
+    const r=indexedDB.open('yoloGuardDB',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('kv');
+    r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+  }),
+  async put(k,v){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})},
+  async get(k){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readonly');const r=tx.objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
+  async clear(){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').clear();tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+};
 
 /* ---------- console ---------- */
 const con=$('con');let paused=false;
@@ -127,27 +170,44 @@ $('gear').onclick=()=>$('dlg').showModal();$('close').onclick=()=>$('dlg').close
   const b=document.createElement('button');b.textContent=c;b.onclick=()=>tx(c);$('manual').appendChild(b)});
 $('sendFree').onclick=()=>{const v=$('free').value;if(v)tx(v)};
 
-/* ---------- model ---------- */
-ort.env.wasm.numThreads=1; // GitHub Pages cannot send COOP/COEP headers, so no multithreading
+/* ---------- model (Optimized Pre-allocation & Caching) ---------- */
+ort.env.wasm.numThreads=1;
+ort.env.wasm.simd=true;
 ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
-let sess=null,inName='',outName='',SW=640,SH=640,labels=[],modelName='',nc=0;
-let ic=document.createElement('canvas'),ix=null,fbuf=null;
 
-async function loadModel(buf,name){
-  const s=await ort.InferenceSession.create(buf,{executionProviders:cfg.ep==='webgpu'?['webgpu','wasm']:['wasm'],graphOptimizationLevel:'all'});
+let sess=null,inName='',outName='',SW=640,SH=640,labels=[],modelName='',nc=0;
+let ic=null,ix=null,fbuf=null,inTensor=null,feeds={};
+const INV255=1/255;
+
+async function loadModel(buf,name,persist=false){
+  const s=await ort.InferenceSession.create(buf,{
+    executionProviders:cfg.ep==='webgpu'?['webgpu','wasm']:['wasm'],
+    graphOptimizationLevel:'all',
+    enableCpuMemArena:true,
+    enableMemPattern:true
+  });
   const iname=s.inputNames[0],oname=s.outputNames[0];
   let w=640,h=640;
   try{const md=s.inputMetadata;const m=Array.isArray(md)?md[0]:md?.[iname];const sh=m?.shape;
     if(sh&&sh[3]>0&&sh[2]>0){w=sh[3];h=sh[2]}}catch{}
-  const z=new Float32Array(3*w*h); // warm-up run doubles as validation
-  const r=await s.run({[iname]:new ort.Tensor('float32',z,[1,3,h,w])});
+
+  const testBuf=new Float32Array(3*w*h);
+  const testTensor=new ort.Tensor('float32',testBuf,[1,3,h,w]);
+  const r=await s.run({[iname]:testTensor});
   const dims=r[oname].dims;
   if(dims.length!==3)throw new Error('Unexpected output shape ['+dims+']. Expected [1, 4+nc, N].');
   const ch=Math.min(dims[1],dims[2]);
   if(ch<5)throw new Error('Output has too few channels: ['+dims+']');
+
   sess=s;inName=iname;outName=oname;SW=w;SH=h;modelName=name;nc=ch-4;
-  ic.width=SW;ic.height=SH;ix=ic.getContext('2d',{willReadFrequently:true});fbuf=new Float32Array(3*SW*SH);
-  log(`model loaded: ${name} (nc=${nc}, ${SW}x${SH}, out [${dims}])`);
+  ic=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(SW,SH):Object.assign(document.createElement('canvas'),{width:SW,height:SH});
+  ix=ic.getContext('2d',{willReadFrequently:true,alpha:false});
+  fbuf=new Float32Array(3*SW*SH);
+  inTensor=new ort.Tensor('float32',fbuf,[1,3,SH,SW]);
+  feeds={[inName]:inTensor};
+
+  if(persist)await DB.put('model',{buf,name});
+  log(`model loaded: ${name} (nc=${nc}, ${SW}x${SH}, ep=${cfg.ep})`);
   checkLabels();info();
 }
 function checkLabels(){
@@ -156,7 +216,7 @@ function checkLabels(){
   else log(`labels OK (${labels.length} = nc)`);
 }
 function info(){
-  $('minfo').innerHTML=sess?`<small>${modelName}, nc=${nc}, ${SW}x${SH}, ${labels.length} labels</small>`:'<small>No model loaded.</small>';
+  $('minfo').innerHTML=sess?`<small>${modelName}, nc=${nc}, ${SW}x${SH}, ${labels.length} labels (saved offline)</small>`:'<small>No model loaded.</small>';
   $('perf').textContent=sess?'ready':'no model';
 }
 function parseLabels(t){
@@ -165,26 +225,38 @@ function parseLabels(t){
 }
 $('impM').onclick=()=>$('fM').click();$('impL').onclick=()=>$('fL').click();
 $('fM').onchange=async e=>{const f=e.target.files[0];if(!f)return;
-  try{await loadModel(await f.arrayBuffer(),f.name)}
-  catch(err){log('model import failed, keeping old model: '+err.message,'e');alert('Model import failed:\n'+err.message)}
+  try{await loadModel(await f.arrayBuffer(),f.name,true)}
+  catch(err){log('model import failed: '+err.message,'e');alert('Model import failed:\n'+err.message)}
   e.target.value=''};
 $('fL').onchange=async e=>{const f=e.target.files[0];if(!f)return;
-  try{labels=parseLabels(await f.text());log(`labels loaded: ${f.name} (${labels.length})`);checkLabels();info()}
+  try{const txt=await f.text();labels=parseLabels(txt);await DB.put('labels',txt);log(`labels loaded & cached: ${f.name} (${labels.length})`);checkLabels();info()}
   catch(err){log('labels import failed: '+err.message,'e');alert(err.message)}
   e.target.value=''};
+$('clearDB').onclick=async()=>{await DB.clear();log('cleared cached model & labels from offline storage','w')};
 
-/* default model/labels from the repo (optional) */
+/* Boot model from IndexedDB first, fallback to network/repo files */
 (async()=>{
-  try{const r=await fetch('labels.txt');if(r.ok)labels=parseLabels(await r.text())}catch{}
+  try{
+    const savedL=await DB.get('labels');
+    if(savedL)labels=parseLabels(savedL);
+    else{const r=await fetch('labels.txt');if(r.ok){const t=await r.text();labels=parseLabels(t);await DB.put('labels',t)}}
+  }catch{}
+
+  try{
+    const savedM=await DB.get('model');
+    if(savedM?.buf){await loadModel(savedM.buf,savedM.name,false);return}
+  }catch(e){log('IndexedDB read warning: '+e.message,'w')}
+
   for(const n of ['model.onnx','best.onnx']){
-    try{const r=await fetch(n);if(!r.ok)continue;await loadModel(await r.arrayBuffer(),n);return}
+    try{const r=await fetch(n);if(!r.ok)continue;await loadModel(await r.arrayBuffer(),n,true);return}
     catch(e){log(`${n} failed to load: ${e.message}`,'e');return}
   }
-  log('No model.onnx or best.onnx found next to index.html. Import one in Settings','w');
+  log('No model found. Import an .onnx file in Settings (auto-saves offline).','w');
 })();
 
 /* ---------- camera + zoom ---------- */
-const vid=$('vid'),cv=$('cv'),cx=cv.getContext('2d');let zoom=1,V={w:1,h:1},frozen=null;
+const vid=$('vid'),cv=$('cv'),cx=cv.getContext('2d',{alpha:false,desynchronized:true});
+let zoom=1,V={w:1,h:1},frozen=null;
 function setZoom(z){if(frozen)return;zoom=Math.min(8,Math.max(1,z));$('zl').textContent=zoom.toFixed(1)+'x'}
 const ptr=new Map();let d0=1,z0=1;
 const pd=()=>{const [a,b]=[...ptr.values()];return Math.hypot(a.x-b.x,a.y-b.y)||1};
@@ -200,22 +272,22 @@ async function startCam(){
     await vid.play();
   }catch(e){$('msg').textContent='Camera unavailable: '+e.message;log('camera error: '+e.message,'e')}
 }
-/* FRAME = the visible, digitally zoomed crop of the video (center zoom). */
 function frameRect(z){const vw=vid.videoWidth,vh=vid.videoHeight,fw=vw/z,fh=vh/z;return{sx:(vw-fw)/2,sy:(vh-fh)/2,fw,fh}}
-/* FRAME -> VIEW (cover / FILL_CENTER): k=max(Vw/Fw,Vh/Fh), centered. */
 function viewMap(fw,fh){const k=Math.max(V.w/fw,V.h/fh);return{k,ox:(V.w-fw*k)/2,oy:(V.h-fh*k)/2}}
 
 let last={dets:[],t:0,fw:1,fh:1,z:1};
 function render(){
   const dpr=devicePixelRatio||1,r=cv.getBoundingClientRect();
-  if(cv.width!==Math.round(r.width*dpr)||cv.height!==Math.round(r.height*dpr)){cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr)}
+  const rw=Math.round(r.width*dpr),rh=Math.round(r.height*dpr);
+  if(cv.width!==rw||cv.height!==rh){cv.width=rw;cv.height=rh}
   V={w:r.width,h:r.height};cx.setTransform(dpr,0,0,dpr,0,0);cx.fillStyle='#000';cx.fillRect(0,0,V.w,V.h);
   if(vid.videoWidth){
     if(frozen){const m=viewMap(frozen.width,frozen.height);cx.drawImage(frozen,m.ox,m.oy,frozen.width*m.k,frozen.height*m.k)}
     else{const f=frameRect(zoom),m=viewMap(f.fw,f.fh);cx.drawImage(vid,f.sx,f.sy,f.fw,f.fh,m.ox,m.oy,f.fw*m.k,f.fh*m.k)}
     if(frozen||performance.now()-last.t<500){
       const mm=viewMap(last.fw,last.fh);cx.lineWidth=2;cx.font='12px ui-monospace,monospace';
-      for(const d of last.dets){
+      for(let i=0;i<last.dets.length;i++){
+        const d=last.dets[i];
         const x=d.x1*mm.k+mm.ox,y=d.y1*mm.k+mm.oy,w=(d.x2-d.x1)*mm.k,h=(d.y2-d.y1)*mm.k;
         const col=`hsl(${(d.c*47)%360} 90% 55%)`;cx.strokeStyle=col;cx.strokeRect(x,y,w,h);
         const t=`${d.label} ${d.s.toFixed(2)}`,tw=cx.measureText(t).width+8;
@@ -226,48 +298,94 @@ function render(){
   requestAnimationFrame(render);
 }
 
-/* ---------- inference ---------- */
+/* ---------- inference (Fast Tight Loops) ---------- */
 let frameId=0,lastLog=0,lastSig='',errT=0,fpsT=[];
-const iou=(a,b)=>{const x1=Math.max(a.x1,b.x1),y1=Math.max(a.y1,b.y1),x2=Math.min(a.x2,b.x2),y2=Math.min(a.y2,b.y2);
-  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-9)};
+const iou=(a,b)=>{
+  const x1=a.x1>b.x1?a.x1:b.x1,y1=a.y1>b.y1?a.y1:b.y1;
+  const x2=a.x2<b.x2?a.x2:b.x2,y2=a.y2<b.y2?a.y2:b.y2;
+  const w=x2-x1,h=y2-y1;
+  if(w<=0||h<=0)return 0;
+  const inter=w*h;
+  return inter/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-inter+1e-9);
+};
 
 async function infer(snap){
   if(!sess||!vid.videoWidth)return;
   const t0=performance.now(),z=snap?snap.z:zoom,f=snap?{sx:0,sy:0,fw:snap.width,fh:snap.height}:frameRect(z),fw=f.fw,fh=f.fh;
-  /* INPUT <- FRAME (letterbox): s=min(Sw/Fw,Sh/Fh), pad=(S-F*s)/2 */
-  const s=Math.min(SW/fw,SH/fh),dw=fw*s,dh=fh*s,padX=(SW-dw)/2,padY=(SH-dh)/2;
-  ix.fillStyle='rgb(114,114,114)';ix.fillRect(0,0,SW,SH);
+  const s=Math.min(SW/fw,SH/fh),dw=fw*s,dh=fh*s,padX=(SW-dw)*0.5,padY=(SH-dh)*0.5,invS=1/s;
+
+  ix.fillStyle='#727272';ix.fillRect(0,0,SW,SH);
   ix.drawImage(snap||vid,f.sx,f.sy,fw,fh,padX,padY,dw,dh);
-  const px=ix.getImageData(0,0,SW,SH).data,P=SW*SH;
-  for(let i=0;i<P;i++){fbuf[i]=px[4*i]/255;fbuf[P+i]=px[4*i+1]/255;fbuf[2*P+i]=px[4*i+2]/255}
-  const out=(await sess.run({[inName]:new ort.Tensor('float32',fbuf,[1,3,SH,SW])}))[outName];
-  const dm=out.dims,D=out.data,tr=dm[1]>dm[2];           // tr: layout [1,N,4+nc]
+
+  const px=ix.getImageData(0,0,SW,SH).data,P=SW*SH,P2=P*2;
+  for(let i=0,j=0;i<P;i++,j+=4){
+    fbuf[i]=px[j]*INV255;
+    fbuf[P+i]=px[j+1]*INV255;
+    fbuf[P2+i]=px[j+2]*INV255;
+  }
+
+  const out=(await sess.run(feeds))[outName];
+  const dm=out.dims,D=out.data,tr=dm[1]>dm[2];
   const ch=tr?dm[2]:dm[1],N=tr?dm[1]:dm[2],n=Math.min(ch-4,labels.length||ch-4);
-  const g=(c,i)=>tr?D[i*ch+c]:D[c*N+i];                  // scores are already sigmoid-ed
-  let c=[];
-  for(let i=0;i<N;i++){
-    let b=-1,bc=0;for(let k=0;k<n;k++){const v=g(4+k,i);if(v>b){b=v;bc=k}}
-    if(b<cfg.conf)continue;
-    const x=g(0,i),y=g(1,i),w=g(2,i),h=g(3,i),cl=(v,m)=>Math.min(m,Math.max(0,v));
-    c.push({c:bc,s:b,x1:cl((x-w/2-padX)/s,fw),y1:cl((y-h/2-padY)/s,fh),x2:cl((x+w/2-padX)/s,fw),y2:cl((y+h/2-padY)/s,fh)});
+  const conf=cfg.conf,c=[];
+
+  if(tr){
+    for(let i=0;i<N;i++){
+      const base=i*ch;
+      let b=conf,bc=-1;
+      for(let k=0;k<n;k++){const v=D[base+4+k];if(v>=b){b=v;bc=k}}
+      if(bc<0)continue;
+      const x=D[base],y=D[base+1],hw=D[base+2]*0.5,hh=D[base+3]*0.5;
+      c.push({
+        c:bc,s:b,
+        x1:Math.min(fw,Math.max(0,(x-hw-padX)*invS)),
+        y1:Math.min(fh,Math.max(0,(y-hh-padY)*invS)),
+        x2:Math.min(fw,Math.max(0,(x+hw-padX)*invS)),
+        y2:Math.min(fh,Math.max(0,(y+hh-padY)*invS))
+      });
+    }
+  }else{
+    for(let i=0;i<N;i++){
+      let b=conf,bc=-1;
+      for(let k=0;k<n;k++){const v=D[(4+k)*N+i];if(v>=b){b=v;bc=k}}
+      if(bc<0)continue;
+      const x=D[i],y=D[N+i],hw=D[2*N+i]*0.5,hh=D[3*N+i]*0.5;
+      c.push({
+        c:bc,s:b,
+        x1:Math.min(fw,Math.max(0,(x-hw-padX)*invS)),
+        y1:Math.min(fh,Math.max(0,(y-hh-padY)*invS)),
+        x2:Math.min(fw,Math.max(0,(x+hw-padX)*invS)),
+        y2:Math.min(fh,Math.max(0,(y+hh-padY)*invS))
+      });
+    }
   }
-  c.sort((a,b)=>b.s-a.s);const keep=[];
-  for(const d of c){if(keep.length>=cfg.max)break;if(!keep.some(k=>k.c===d.c&&iou(k,d)>cfg.iou))keep.push(d)}
-  const m=viewMap(fw,fh);
-  for(const d of keep){
+
+  c.sort((a,b)=>b.s-a.s);
+  const keep=[],maxD=cfg.max,iouT=cfg.iou;
+  for(let i=0;i<c.length;i++){
+    if(keep.length>=maxD)break;
+    const d=c[i];let dup=false;
+    for(let j=0;j<keep.length;j++){if(keep[j].c===d.c&&iou(keep[j],d)>iouT){dup=true;break}}
+    if(!dup)keep.push(d);
+  }
+
+  const m=viewMap(fw,fh),invFwZ=1/(fw*z),invFhZ=1/(fh*z);
+  for(let i=0;i<keep.length;i++){
+    const d=keep[i];
     d.label=labels[d.c]??('cls_'+d.c);
-    const cxf=(d.x1+d.x2)/2,cyf=(d.y1+d.y2)/2;
-    d.fr={cx:cxf,cy:cyf,w:d.x2-d.x1,h:d.y2-d.y1};
-    d.vw={cx:cxf*m.k+m.ox,cy:cyf*m.k+m.oy,w:(d.x2-d.x1)*m.k,h:(d.y2-d.y1)*m.k};
-    /* FULL: zoom-invariant position in the un-zoomed field of view */
-    d.fu={cx:.5+(cxf/fw-.5)/z,cy:.5+(cyf/fh-.5)/z,w:(d.x2-d.x1)/fw/z,h:(d.y2-d.y1)/fh/z};
+    const cxf=(d.x1+d.x2)*0.5,cyf=(d.y1+d.y2)*0.5,bw=d.x2-d.x1,bh=d.y2-d.y1;
+    d.fr={cx:cxf,cy:cyf,w:bw,h:bh};
+    d.vw={cx:cxf*m.k+m.ox,cy:cyf*m.k+m.oy,w:bw*m.k,h:bh*m.k};
+    d.fu={cx:0.5+(cxf/fw-0.5)/z,cy:0.5+(cyf/fh-0.5)/z,w:bw*invFwZ,h:bh*invFhZ};
   }
-  const ms=performance.now()-t0;
-  last={dets:keep,t:performance.now(),fw,fh,z};
-  const now=performance.now();fpsT.push(now);fpsT=fpsT.filter(t=>now-t<1000);
+
+  const now=performance.now(),ms=now-t0;
+  last={dets:keep,t:now,fw,fh,z};
+  fpsT.push(now);while(fpsT.length&&now-fpsT[0]>=1000)fpsT.shift();
   $('perf').textContent=`${ms.toFixed(0)}ms ${fpsT.length}fps`;
   frameId++;logDets(keep,z,ms,!!snap);return keep;
 }
+
 function logDets(ds,z,ms,force){
   if(paused&&!force)return;const now=performance.now();
   if(!force&&now-lastLog<1000/cfg.logRate)return;
@@ -277,16 +395,19 @@ function logDets(ds,z,ms,force){
   const hdr=`[${ts()}] f#${frameId} z=${z.toFixed(2)}x ${ms.toFixed(0)}ms`;
   if(!ds.length){log(hdr+' no detections');return}
   log(hdr);
-  const mode=cfg.mode;
+  const mode=cfg.mode,u=mode==='FULL';
   for(const d of ds){
-    const p=mode==='VIEW'?d.vw:mode==='FRAME'?d.fr:d.fu,u=mode==='FULL';
+    const p=mode==='VIEW'?d.vw:mode==='FRAME'?d.fr:d.fu;
     const f=v=>u?v.toFixed(3):Math.round(v);
     log(`${d.label.padEnd(8)} ${d.s.toFixed(2)}  cx=${f(p.cx)} cy=${f(p.cy)} w=${f(p.w)} h=${f(p.h)}  [${mode}${u?'':' px'}]`,'d');
   }
 }
+
 async function loop(){
-  try{if(cfg.live&&!frozen)await infer()}catch(e){if(performance.now()-errT>3000){errT=performance.now();log('inference error: '+e.message,'e')}}
-  setTimeout(loop,cfg.live?0:200);
+  try{if(cfg.live&&!frozen)await infer()}
+  catch(e){if(performance.now()-errT>3000){errT=performance.now();log('inference error: '+e.message,'e')}}
+  if(cfg.live&&!frozen)requestAnimationFrame(loop);
+  else setTimeout(loop,150);
 }
 
 /* ---------- Bluetooth LE (Nordic UART) ---------- */
@@ -324,13 +445,13 @@ async function tx(s){
 }
 $('conn').onclick=bleConnect;$('dot').onclick=bleConnect;$('disc').onclick=bleDisconnect;
 
-/* ---------- detection -> command rules, failsafe, rate limit (live mode only) ---------- */
+/* ---------- detection -> command rules, failsafe, rate limit ---------- */
 let lastCmd=null,lastSent=0,lastSeen=0,lostSent=true,sending=false;
 function rules(){const m={};cfg.rules.split(/\r?\n/).forEach(l=>{const i=l.indexOf('=');if(i>0)m[l.slice(0,i).trim()]=l.slice(i+1).trim()});return m}
-setInterval(async()=>{                          // 10 Hz max
+setInterval(async()=>{
   if(!cfg.live||!cfg.auto||!chr||sending)return;
   const now=performance.now(),R=rules(),fresh=now-last.t<500?last.dets:[];
-  const hit=fresh.find(d=>R[d.label]);          // highest-score mapped detection
+  const hit=fresh.find(d=>R[d.label]);
   sending=true;
   try{
     if(hit){
@@ -343,19 +464,19 @@ setInterval(async()=>{                          // 10 Hz max
 },100);
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&chr)tx(cfg.lost)});
 
-/* ---------- shutter: detect once per photo, then send one BLE message ---------- */
+/* ---------- shutter ---------- */
 async function shutterSend(dets){
   if(!cfg.shutterSend)return;
   if(!chr){log('BLE not connected, nothing sent','w');return}
   if(cfg.sendMode==='data'){
-    const d=dets[0];                              // highest-score detection
+    const d=dets[0];
     if(!d){await tx('none');return}
     const p=cfg.mode==='VIEW'?d.vw:cfg.mode==='FRAME'?d.fr:d.fu,u=cfg.mode==='FULL';
     const f=v=>u?v.toFixed(3):Math.round(v);
     await tx([d.label,d.s.toFixed(2),f(p.cx),f(p.cy),f(p.w),f(p.h)].join(','));
     return;
   }
-  const R=rules(),hit=dets.find(d=>R[d.label]);   // highest-score mapped detection
+  const R=rules(),hit=dets.find(d=>R[d.label]);
   await tx(hit?R[hit.label]:cfg.lost);
 }
 const shot=$('shot');let capturing=false;
