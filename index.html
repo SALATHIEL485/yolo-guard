@@ -117,13 +117,27 @@ $('clear').onclick=()=>con.textContent='';
 $('copy').onclick=()=>navigator.clipboard?.writeText(con.innerText);
 
 /* ---------- Offline Service Worker ---------- */
-if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('./sw.js').then(()=>{
-    const setReady=()=>{$('offBadge').textContent='offline ready';$('offBadge').classList.add('ready')};
-    if(navigator.serviceWorker.controller)setReady();
-    navigator.serviceWorker.addEventListener('controllerchange',setReady);
-  }).catch(e=>{$('offBadge').textContent='online only';log('SW error: '+e.message,'e')});
-}else{$('offBadge').textContent='no SW'}
+(async () => {
+  const b = $('offBadge');
+  if (!window.isSecureContext) {
+    b.textContent = 'needs HTTPS';
+    log('Offline cache blocked: page must be opened over HTTPS or localhost.', 'e');
+    return;
+  }
+  if (!('serviceWorker' in navigator)) {
+    b.textContent = 'no SW';
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+    await navigator.serviceWorker.ready;
+    b.textContent = 'offline ready';
+    b.classList.add('ready');
+  } catch (e) {
+    b.textContent = 'SW error';
+    log('SW failed: ' + e.message, 'e');
+  }
+})();
 
 /* ---------- IndexedDB for Offline Model Persistence ---------- */
 const DB={
