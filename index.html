@@ -61,6 +61,7 @@ small{color:#999}
   <label>Log only on change<input type="checkbox" data-k="onChange"><span></span></label>
 
   <h3>Model and labels</h3>
+  <label>Backend (reload page)<select data-k="ep"><option value="wasm">CPU (WASM)</option><option value="webgpu">GPU (WebGPU)</option></select><span></span></label>
   <div id="minfo"><small>No model loaded.</small></div>
   <div class="row">
     <button id="impM">Import ONNX</button><button id="impL">Import labels</button>
@@ -81,12 +82,12 @@ small{color:#999}
   <div class="row"><button id="close" style="margin-left:auto">Close</button></div>
 </div></dialog>
 
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
-const cfg=Object.assign({conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
+const cfg=Object.assign({ep:'wasm',conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
   auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:''},JSON.parse(localStorage.yoloCfg||'{}'));
 const save=()=>localStorage.yoloCfg=JSON.stringify(cfg);
 
@@ -127,7 +128,7 @@ let sess=null,inName='',outName='',SW=640,SH=640,labels=[],modelName='',nc=0;
 let ic=document.createElement('canvas'),ix=null,fbuf=null;
 
 async function loadModel(buf,name){
-  const s=await ort.InferenceSession.create(buf,{executionProviders:['wasm'],graphOptimizationLevel:'all'});
+  const s=await ort.InferenceSession.create(buf,{executionProviders:cfg.ep==='webgpu'?['webgpu','wasm']:['wasm'],graphOptimizationLevel:'all'});
   const iname=s.inputNames[0],oname=s.outputNames[0];
   let w=640,h=640;
   try{const md=s.inputMetadata;const m=Array.isArray(md)?md[0]:md?.[iname];const sh=m?.shape;
@@ -169,8 +170,11 @@ $('fL').onchange=async e=>{const f=e.target.files[0];if(!f)return;
 /* default model/labels from the repo (optional) */
 (async()=>{
   try{const r=await fetch('labels.txt');if(r.ok)labels=parseLabels(await r.text())}catch{}
-  try{const r=await fetch('model.onnx');if(r.ok)await loadModel(await r.arrayBuffer(),'model.onnx');
-    else throw 0}catch(e){if(!sess)log('No model loaded. Open Settings and import an .onnx and labels.txt','w')}
+  for(const n of ['model.onnx','best.onnx']){
+    try{const r=await fetch(n);if(!r.ok)continue;await loadModel(await r.arrayBuffer(),n);return}
+    catch(e){log(`${n} failed to load: ${e.message}`,'e');return}
+  }
+  log('No model.onnx or best.onnx found next to index.html. Import one in Settings','w');
 })();
 
 /* ---------- camera + zoom ---------- */
