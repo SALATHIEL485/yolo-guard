@@ -1,7 +1,10 @@
-const CACHE = 'yolo-guard-v1';
+const CACHE = 'yolo-guard-v2';
 const CORE = [
   './',
   './index.html',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
   'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js'
 ];
 
