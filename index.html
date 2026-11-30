@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0c0c0c">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <title>YOLO Guard: ONNX + ESP32 BLE</title>
 <style>
 :root{--bg:#0c0c0c;--fg:#ccc;--g:#16c60c;--y:#f9f1a5;--r:#e74856;--b:#3a96dd;--line:#2a2a2a}
@@ -100,46 +103,6 @@ const cfg=Object.assign({ep:'wasm',live:false,conf:.25,iou:.45,max:50,mode:'VIEW
   auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:'',shutterSend:true,sendMode:'cmd'},JSON.parse(localStorage.yoloCfg||'{}'));
 const save=()=>localStorage.yoloCfg=JSON.stringify(cfg);
 
-/* ---------- PWA Manifest & Offline Service Worker ---------- */
-(function initPWA(){
-  const manifest={
-    name:"YOLO Guard: ONNX + ESP32 BLE",
-    short_name:"YOLO Guard",
-    start_url:"./",
-    display:"standalone",
-    background_color:"#0c0c0c",
-    theme_color:"#0c0c0c",
-    icons:[{
-      src:"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%2316c60c'/><text x='50' y='66' font-size='52' font-family='monospace' font-weight='bold' text-anchor='middle' fill='%230c0c0c'>YG</text></svg>",
-      sizes:"192x192",type:"image/svg+xml"
-    }]
-  };
-  const link=document.createElement('link');
-  link.rel='manifest';
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(manifest)],{type:'application/json'}));
-  document.head.appendChild(link);
-
-  if('serviceWorker' in navigator){
-    navigator.serviceWorker.register('./sw.js').then(reg=>{
-      const setReady=()=>{$('offBadge').textContent='offline ready';$('offBadge').classList.add('ready')};
-      if(navigator.serviceWorker.controller)setReady();
-      navigator.serviceWorker.addEventListener('controllerchange',setReady);
-    }).catch(()=>{$('offBadge').textContent='online only'});
-  }else{$('offBadge').textContent='no SW'}
-})();
-
-/* ---------- IndexedDB for Offline Model Persistence ---------- */
-const DB={
-  open:()=>new Promise((res,rej)=>{
-    const r=indexedDB.open('yoloGuardDB',1);
-    r.onupgradeneeded=()=>r.result.createObjectStore('kv');
-    r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
-  }),
-  async put(k,v){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})},
-  async get(k){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readonly');const r=tx.objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
-  async clear(){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').clear();tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
-};
-
 /* ---------- console ---------- */
 const con=$('con');let paused=false;
 function log(t,c=''){
@@ -152,6 +115,27 @@ const ts=()=>new Date().toISOString().slice(11,23);
 $('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Resume':'Pause'};
 $('clear').onclick=()=>con.textContent='';
 $('copy').onclick=()=>navigator.clipboard?.writeText(con.innerText);
+
+/* ---------- Offline Service Worker ---------- */
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js').then(()=>{
+    const setReady=()=>{$('offBadge').textContent='offline ready';$('offBadge').classList.add('ready')};
+    if(navigator.serviceWorker.controller)setReady();
+    navigator.serviceWorker.addEventListener('controllerchange',setReady);
+  }).catch(e=>{$('offBadge').textContent='online only';log('SW error: '+e.message,'e')});
+}else{$('offBadge').textContent='no SW'}
+
+/* ---------- IndexedDB for Offline Model Persistence ---------- */
+const DB={
+  open:()=>new Promise((res,rej)=>{
+    const r=indexedDB.open('yoloGuardDB',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('kv');
+    r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+  }),
+  async put(k,v){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})},
+  async get(k){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readonly');const r=tx.objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
+  async clear(){const db=await DB.open();return new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').clear();tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+};
 
 /* ---------- settings binding ---------- */
 document.querySelectorAll('[data-k]').forEach(el=>{
