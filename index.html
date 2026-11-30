@@ -18,6 +18,8 @@ button{cursor:pointer}button:active{background:#333}
 main{flex:1;min-height:0;position:relative}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
 video{display:none}
+#shot{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);min-width:104px;height:56px;border-radius:28px;font-weight:600;font-size:15px;background:#e8e8e8;color:#111;border:3px solid #fff8}
+#shot:disabled{opacity:.6}
 #msg{position:absolute;inset:auto 0 12px 0;text-align:center;color:var(--y);font:12px ui-monospace,Consolas,monospace;pointer-events:none}
 #conw{height:30%;display:flex;flex-direction:column;border-top:1px solid #555}
 #con{flex:1;overflow:auto;padding:4px 8px;font:12px/1.35 ui-monospace,Consolas,"Courier New",monospace;white-space:pre-wrap;word-break:break-all}
@@ -44,6 +46,7 @@ small{color:#999}
 <main>
   <video id="vid" playsinline muted></video>
   <canvas id="cv"></canvas>
+  <button id="shot">Shutter</button>
   <div id="msg"></div>
 </main>
 <div id="conw">
@@ -57,6 +60,7 @@ small{color:#999}
   <label>IoU (NMS)<input type="range" data-k="iou" min="0.1" max="0.9" step="0.01"><output></output></label>
   <label>Max detections<input type="number" data-k="max" min="1" max="300"><span></span></label>
   <label>Coordinates<select data-k="mode"><option>VIEW</option><option>FRAME</option><option>FULL</option></select><span></span></label>
+  <label>Live detection (continuous)<input type="checkbox" data-k="live"><span></span></label>
   <label>Console lines/s<input type="number" data-k="logRate" min="1" max="30"><span></span></label>
   <label>Log only on change<input type="checkbox" data-k="onChange"><span></span></label>
 
@@ -70,7 +74,9 @@ small{color:#999}
 
   <h3>ESP32 Bluetooth (BLE)</h3>
   <div class="row"><button id="conn">Connect</button><button id="disc">Disconnect</button></div>
-  <label class="w1">Auto-send<input type="checkbox" data-k="auto"></label>
+  <label class="w1">Auto-send (live mode)<input type="checkbox" data-k="auto"></label>
+  <label>Send on shutter<input type="checkbox" data-k="shutterSend"><span></span></label>
+  <label>Shutter payload<select data-k="sendMode"><option value="cmd">command char</option><option value="data">detection data</option></select><span></span></label>
   <small>Rules, one per line: label=command character</small>
   <textarea data-k="rules" spellcheck="false"></textarea>
   <label>Lost command<input data-k="lost" maxlength="1"><span></span></label>
@@ -87,8 +93,8 @@ small{color:#999}
 "use strict";
 const $=id=>document.getElementById(id);
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
-const cfg=Object.assign({ep:'wasm',conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
-  auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:''},JSON.parse(localStorage.yoloCfg||'{}'));
+const cfg=Object.assign({ep:'wasm',live:false,conf:.25,iou:.45,max:50,mode:'VIEW',logRate:5,onChange:false,
+  auto:false,rules:'bird=F\npig=S',lost:'S',lostMs:500,hb:200,term:'',shutterSend:true,sendMode:'cmd'},JSON.parse(localStorage.yoloCfg||'{}'));
 const save=()=>localStorage.yoloCfg=JSON.stringify(cfg);
 
 /* ---------- console ---------- */
@@ -178,8 +184,8 @@ $('fL').onchange=async e=>{const f=e.target.files[0];if(!f)return;
 })();
 
 /* ---------- camera + zoom ---------- */
-const vid=$('vid'),cv=$('cv'),cx=cv.getContext('2d');let zoom=1,V={w:1,h:1};
-function setZoom(z){zoom=Math.min(8,Math.max(1,z));$('zl').textContent=zoom.toFixed(1)+'x'}
+const vid=$('vid'),cv=$('cv'),cx=cv.getContext('2d');let zoom=1,V={w:1,h:1},frozen=null;
+function setZoom(z){if(frozen)return;zoom=Math.min(8,Math.max(1,z));$('zl').textContent=zoom.toFixed(1)+'x'}
 const ptr=new Map();let d0=1,z0=1;
 const pd=()=>{const [a,b]=[...ptr.values()];return Math.hypot(a.x-b.x,a.y-b.y)||1};
 cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,{x:e.clientX,y:e.clientY});if(ptr.size===2){d0=pd();z0=zoom}};
@@ -205,9 +211,9 @@ function render(){
   if(cv.width!==Math.round(r.width*dpr)||cv.height!==Math.round(r.height*dpr)){cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr)}
   V={w:r.width,h:r.height};cx.setTransform(dpr,0,0,dpr,0,0);cx.fillStyle='#000';cx.fillRect(0,0,V.w,V.h);
   if(vid.videoWidth){
-    const f=frameRect(zoom),m=viewMap(f.fw,f.fh);
-    cx.drawImage(vid,f.sx,f.sy,f.fw,f.fh,m.ox,m.oy,f.fw*m.k,f.fh*m.k);
-    if(performance.now()-last.t<500){
+    if(frozen){const m=viewMap(frozen.width,frozen.height);cx.drawImage(frozen,m.ox,m.oy,frozen.width*m.k,frozen.height*m.k)}
+    else{const f=frameRect(zoom),m=viewMap(f.fw,f.fh);cx.drawImage(vid,f.sx,f.sy,f.fw,f.fh,m.ox,m.oy,f.fw*m.k,f.fh*m.k)}
+    if(frozen||performance.now()-last.t<500){
       const mm=viewMap(last.fw,last.fh);cx.lineWidth=2;cx.font='12px ui-monospace,monospace';
       for(const d of last.dets){
         const x=d.x1*mm.k+mm.ox,y=d.y1*mm.k+mm.oy,w=(d.x2-d.x1)*mm.k,h=(d.y2-d.y1)*mm.k;
@@ -225,13 +231,13 @@ let frameId=0,lastLog=0,lastSig='',errT=0,fpsT=[];
 const iou=(a,b)=>{const x1=Math.max(a.x1,b.x1),y1=Math.max(a.y1,b.y1),x2=Math.min(a.x2,b.x2),y2=Math.min(a.y2,b.y2);
   const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-9)};
 
-async function infer(){
+async function infer(snap){
   if(!sess||!vid.videoWidth)return;
-  const t0=performance.now(),z=zoom,f=frameRect(z),fw=f.fw,fh=f.fh;
+  const t0=performance.now(),z=snap?snap.z:zoom,f=snap?{sx:0,sy:0,fw:snap.width,fh:snap.height}:frameRect(z),fw=f.fw,fh=f.fh;
   /* INPUT <- FRAME (letterbox): s=min(Sw/Fw,Sh/Fh), pad=(S-F*s)/2 */
   const s=Math.min(SW/fw,SH/fh),dw=fw*s,dh=fh*s,padX=(SW-dw)/2,padY=(SH-dh)/2;
   ix.fillStyle='rgb(114,114,114)';ix.fillRect(0,0,SW,SH);
-  ix.drawImage(vid,f.sx,f.sy,fw,fh,padX,padY,dw,dh);
+  ix.drawImage(snap||vid,f.sx,f.sy,fw,fh,padX,padY,dw,dh);
   const px=ix.getImageData(0,0,SW,SH).data,P=SW*SH;
   for(let i=0;i<P;i++){fbuf[i]=px[4*i]/255;fbuf[P+i]=px[4*i+1]/255;fbuf[2*P+i]=px[4*i+2]/255}
   const out=(await sess.run({[inName]:new ort.Tensor('float32',fbuf,[1,3,SH,SW])}))[outName];
@@ -260,13 +266,13 @@ async function infer(){
   last={dets:keep,t:performance.now(),fw,fh,z};
   const now=performance.now();fpsT.push(now);fpsT=fpsT.filter(t=>now-t<1000);
   $('perf').textContent=`${ms.toFixed(0)}ms ${fpsT.length}fps`;
-  frameId++;logDets(keep,z,ms);
+  frameId++;logDets(keep,z,ms,!!snap);return keep;
 }
-function logDets(ds,z,ms){
-  if(paused)return;const now=performance.now();
-  if(now-lastLog<1000/cfg.logRate)return;
+function logDets(ds,z,ms,force){
+  if(paused&&!force)return;const now=performance.now();
+  if(!force&&now-lastLog<1000/cfg.logRate)return;
   const sig=ds.map(d=>d.label).sort().join(',');
-  if(cfg.onChange&&sig===lastSig)return;
+  if(!force&&cfg.onChange&&sig===lastSig)return;
   lastLog=now;lastSig=sig;
   const hdr=`[${ts()}] f#${frameId} z=${z.toFixed(2)}x ${ms.toFixed(0)}ms`;
   if(!ds.length){log(hdr+' no detections');return}
@@ -279,8 +285,8 @@ function logDets(ds,z,ms){
   }
 }
 async function loop(){
-  try{await infer()}catch(e){if(performance.now()-errT>3000){errT=performance.now();log('inference error: '+e.message,'e')}}
-  setTimeout(loop,0);
+  try{if(cfg.live&&!frozen)await infer()}catch(e){if(performance.now()-errT>3000){errT=performance.now();log('inference error: '+e.message,'e')}}
+  setTimeout(loop,cfg.live?0:200);
 }
 
 /* ---------- Bluetooth LE (Nordic UART) ---------- */
@@ -318,11 +324,11 @@ async function tx(s){
 }
 $('conn').onclick=bleConnect;$('dot').onclick=bleConnect;$('disc').onclick=bleDisconnect;
 
-/* ---------- detection -> command rules, failsafe, rate limit ---------- */
+/* ---------- detection -> command rules, failsafe, rate limit (live mode only) ---------- */
 let lastCmd=null,lastSent=0,lastSeen=0,lostSent=true,sending=false;
 function rules(){const m={};cfg.rules.split(/\r?\n/).forEach(l=>{const i=l.indexOf('=');if(i>0)m[l.slice(0,i).trim()]=l.slice(i+1).trim()});return m}
 setInterval(async()=>{                          // 10 Hz max
-  if(!cfg.auto||!chr||sending)return;
+  if(!cfg.live||!cfg.auto||!chr||sending)return;
   const now=performance.now(),R=rules(),fresh=now-last.t<500?last.dets:[];
   const hit=fresh.find(d=>R[d.label]);          // highest-score mapped detection
   sending=true;
@@ -336,6 +342,38 @@ setInterval(async()=>{                          // 10 Hz max
   }finally{sending=false}
 },100);
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&chr)tx(cfg.lost)});
+
+/* ---------- shutter: detect once per photo, then send one BLE message ---------- */
+async function shutterSend(dets){
+  if(!cfg.shutterSend)return;
+  if(!chr){log('BLE not connected, nothing sent','w');return}
+  if(cfg.sendMode==='data'){
+    const d=dets[0];                              // highest-score detection
+    if(!d){await tx('none');return}
+    const p=cfg.mode==='VIEW'?d.vw:cfg.mode==='FRAME'?d.fr:d.fu,u=cfg.mode==='FULL';
+    const f=v=>u?v.toFixed(3):Math.round(v);
+    await tx([d.label,d.s.toFixed(2),f(p.cx),f(p.cy),f(p.w),f(p.h)].join(','));
+    return;
+  }
+  const R=rules(),hit=dets.find(d=>R[d.label]);   // highest-score mapped detection
+  await tx(hit?R[hit.label]:cfg.lost);
+}
+const shot=$('shot');let capturing=false;
+shot.onclick=async()=>{
+  if(frozen){frozen=null;last={dets:[],t:0,fw:1,fh:1,z:1};shot.textContent='Shutter';return}
+  if(capturing||!vid.videoWidth)return;
+  if(!sess){log('No model loaded. Import one in Settings','w');return}
+  capturing=true;shot.disabled=true;
+  try{
+    const f=frameRect(zoom),c=document.createElement('canvas');
+    c.width=Math.round(f.fw);c.height=Math.round(f.fh);
+    c.getContext('2d').drawImage(vid,f.sx,f.sy,f.fw,f.fh,0,0,c.width,c.height);c.z=zoom;
+    last={dets:[],t:0,fw:1,fh:1,z:1};frozen=c;shot.textContent='Detecting...';
+    const dets=await infer(c);shot.textContent='Retake';
+    await shutterSend(dets||[]);
+  }catch(e){log('capture error: '+e.message,'e');frozen=null;shot.textContent='Shutter'}
+  finally{capturing=false;shot.disabled=false}
+};
 
 /* ---------- go ---------- */
 setZoom(1);render();startCam().then(loop);
